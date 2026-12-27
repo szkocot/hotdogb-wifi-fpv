@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "device": "hotdogb",
+  "model_family": "OnePlus 7T (hotdogb; HD1900 target)",
+  "soc": "SM8150-AC (msmnile)",
+  "architecture": "arm64",
+  "lineage_version": "24.0",
+  "android_sdk": 37,
+  "build_date": "2026-12-25",
+  "build": "lineage-24.0-20261225-nightly-hotdogb-signed.zip",
+  "build_list": "https://download.lineageos.org/api/v2/devices/hotdogb/builds",
+  "manifest": {
+    "url": "https://mirrorbits.lineageos.org/full/hotdogb/20261225/build-manifest.xml",
+    "size": 305867,
+    "sha256": "a080523fd29943839a966e6d17509e2e1fd167686800bd85601227259f0a2906"
+  },
+  "boot": {
+    "url": "https://mirrorbits.lineageos.org/full/hotdogb/20261225/boot.img",
+    "size": 100663296,
+    "sha256": "0af45c2b42a796265085f0eaba0ab82932cd8b7c5b4179a9d4b8c85b32f3031b",
+    "header_version": 2,
+    "kernel_size": 49111064,
+    "page_size": 4096,
+    "kernel_sha256": "9e28d8323ffa3b097ff0b2c05d97632737643cd065cf283d93c631d113353267",
+    "config_sha256": "14239eec632d19b5cfb9f0a332e692764d17b52993306bdc98330aca7be55aed"
+  },
+  "sources": {
+    "LineageOS/android_device_oneplus_hotdogb": "71768c77ded9885479c1335b07d92bcda9569219",
+    "LineageOS/android_device_oneplus_sm8150-common": "7a9f8a29172ee3d99aa2e752d8528c4d0a0c8da2",
+    "LineageOS/android_kernel_oneplus_sm8150": "8921b8bd4d7486255327d139eb9949ddb78430d5"
+  },
+  "kernel_release": "4.14.357-openela-perf-g8921b8bd4d74",
+  "vermagic": "4.14.357-openela-perf-g8921b8bd4d74 SMP preempt mod_unload modversions aarch64",
+  "kernel_config": {
+    "CONFIG_MODULES": "y",
+    "CONFIG_MODULE_UNLOAD": "y",
+    "CONFIG_MODVERSIONS": "y",
+    "CONFIG_MODULE_SIG": "n",
+    "CONFIG_IKCONFIG": "y",
+    "CONFIG_KALLSYMS": "y",
+    "CONFIG_KALLSYMS_ALL": "y",
+    "CONFIG_QCA_CLD_WLAN": "m",
+    "CONFIG_ICNSS": "y",
+    "CONFIG_ICNSS_QMI": "y",
+    "CONFIG_ARM_SMMU": "y"
+  },
+  "wlan_driver": "qca_cld3 / qca_cld3_wlan.ko",
+  "firmware_base_reference": "OnePlus 7T HD1901_11_F.22 (per LineageOS proprietary-firmware.txt)",
+  "firmware_sha256": null,
+  "verified_rf_profile": null,
+  "live_enabled": false
+}

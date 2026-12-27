@@ -19,3 +19,6 @@ logs/
 *.cs16
 *.rgba
 __pycache__/
+
+app/.hotdogb-dev.keystore
+rx/out/*.idsig

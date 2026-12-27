@@ -1,11 +1,11 @@
-// fpvrx - analog FPV video receiver on the Xiaomi Mi 9's own WCN3990 (PHY debug I/Q stream via wcss.ko)
+// fpvrx - offline FPV I/Q decoder in the experimental OnePlus 7T port
 //
 //   fpvrx [options]
 //     --file F.beats       play a capture/simulation file instead of the chip (real-time paced unless --fast)
 //     --fast               (file) as fast as possible
 //     --shift HZ|auto      carrier offset from the LO (Hz) to bring to 0. auto (default): measured from the stream
 //     --std auto|pal|ntsc
-//     --serve PORT         TCP frame server on all interfaces (default 5800; 0: off). Protocol: per picture a 16-byte
+//     --serve PORT         TCP frame server on loopback only (default 0: off). Protocol: per picture a 16-byte
 //                          header "FPV1", u32 width, u32 height, u32 seq, then width*height RGBA bytes
 //     --raw                serve bare RGBA frames without headers (for: ffplay -f rawvideo -pixel_format rgba
 //                          -video_size 720x576 tcp://127.0.0.1:5800)
@@ -42,7 +42,10 @@
 
 #include "video.h"
 #include "tbc.h"
-#ifdef __aarch64__
+// ARM64 is not evidence that a WCN3990 device/firmware profile is compatible.
+// This port deliberately does not compile live radio access until its profile is verified.
+#ifdef FPV_ENABLE_LIVE_SOURCE
+#error "hotdogb has no verified live radio profile; only offline file playback is supported"
 #include "../kmod/wcss/wstream.h"
 #else
 #include <time.h>
@@ -78,16 +81,26 @@ template <class T> struct Spsc {
 };
 
 static void pin(int cpu) {
+#ifdef FPV_ENABLE_LIVE_SOURCE
   cpu_set_t s;
   CPU_ZERO(&s);
   CPU_SET(cpu, &s);
   sched_setaffinity(0, sizeof s, &s);
+#else
+  (void)cpu; // offline playback: no host/phone CPU-affinity or scheduler changes
+#endif
 }
 // Priority for the pipeline threads: the viewer app (GL, ~0.6 core) otherwise shares their big cores and the
 // latency goes from ~0.6 ms to 2-3 ms (peaks 20+). Not SCHED_FIFO: busy ~70%, they would starve the kernel's
 // per-CPU workers on those cores, and the Wi-Fi command path the re-trigger needs (runouts, broken capture).
 // A strong nice value gives them most of the core and leaves the kernel its turn.
-static void boost(int nice) { setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), nice); }
+static void boost(int nice) {
+#ifdef FPV_ENABLE_LIVE_SOURCE
+  setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), nice);
+#else
+  (void)nice;
+#endif
+}
 
 // ---------------------------------------------------------------- beats -> 40 MS/s
 static inline int sx10(uint32_t v) { return static_cast<int>(v << 22) >> 22; }
@@ -302,7 +315,7 @@ static void read_freq_file() {
 }
 
 // ---------------------------------------------------------------- live source (the chip)
-#ifdef __aarch64__
+#ifdef FPV_ENABLE_LIVE_SOURCE
 static ws_t W;
 static std::atomic<double> g_bstart{0};
 static std::atomic<int> g_bseq{0};
@@ -529,7 +542,9 @@ struct PiMutex {
   PiMutex() {
     pthread_mutexattr_t a;
     pthread_mutexattr_init(&a);
+#ifdef FPV_ENABLE_LIVE_SOURCE
     pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+#endif
     pthread_mutex_init(&m, &a);
     pthread_mutexattr_destroy(&a);
   }
@@ -587,7 +602,8 @@ static void put_frame(const kp::Frame &f) {
 static bool send_all(int c, const void *p, size_t n) {
   const uint8_t *b = static_cast<const uint8_t *>(p);
   while (n) {
-    const ssize_t r = send(c, b, n, MSG_NOSIGNAL);
+    // SIGPIPE is ignored once in main(); MSG_NOSIGNAL is not portable to every host.
+    const ssize_t r = send(c, b, n, 0);
     if (r <= 0) return false;
     b += r;
     n -= r;
@@ -611,7 +627,11 @@ static void client_commands(int c, std::string &in) {
   for (size_t e; (e = in.find('\n')) != std::string::npos; in.erase(0, e + 1)) {
     const std::string l = in.substr(0, e);
     int mhz = 0;
+#ifdef FPV_ENABLE_LIVE_SOURCE
     if (std::sscanf(l.c_str(), "TUNE %d", &mhz) == 1 && mhz >= 4900 && mhz <= 6000) g_tune_req = mhz;
+#else
+    (void)l; (void)mhz;  // no tuning commands in an offline-only build
+#endif
   }
 }
 
@@ -698,7 +718,7 @@ static void serve_thread(int port, bool raw) {
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_port = htons(port);
-  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a) || listen(s, 4)) { std::perror("serve"); return; }
   std::fprintf(stderr, "serving frames on tcp port %d%s\n", port, raw ? " (raw)" : "");
   while (!g_stop) {
@@ -729,7 +749,7 @@ int main(int argc, char **argv) {
   const char *file = nullptr, *frames_fn = nullptr, *rec_fn = nullptr, *raw_fn = nullptr;
   bool fast = false, raw = false, quiet = false, auto_shift = true;
   double shift = 0, secs = 0, rec_secs = 0;
-  int port = 5800, frames_n = 0;
+  int port = 0, frames_n = 0;
   kp::DecoderOpts o;
   kp::PictureOpts po;
   for (int i = 1; i < argc; i++) {
@@ -743,7 +763,7 @@ int main(int argc, char **argv) {
     else if (k == "--no-tbc") use_tbc = false;
     else if (k == "--unpack-beat") g_unpack_beat = true;
     else if (k == "--loop") g_loop = true;
-    else if (k == "--freq") g_tune_req = std::atoi(v());
+    else if (k == "--freq") { std::fprintf(stderr, "live RF tuning disabled on hotdogb; use --file and --shift for offline playback\n"); return 78; }
     else if (k == "--shift") { const std::string s = v(); if (s == "auto") auto_shift = true; else { auto_shift = false; shift = std::atof(s.c_str()); } }
     else if (k == "--std") { const std::string s = v(); o.std_force = s == "ntsc" ? 1 : s == "pal" ? 2 : 0; }
     else if (k == "--serve") port = std::atoi(v());
@@ -758,6 +778,12 @@ int main(int argc, char **argv) {
     else if (k == "--quiet") quiet = true;
     else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
   }
+  if (!file) { std::fprintf(stderr, "hotdogb live RF disabled; --file is required for offline playback\n"); return 78; }
+  if (port < 0 || port > 65535) { std::fprintf(stderr, "invalid --serve port\n"); return 2; }
+  FILE *input = std::fopen(file, "rb");
+  if (!input) { std::perror(file); return 1; }
+  if (std::fseek(input, 0, SEEK_END) || std::ftell(input) <= 0) { std::fprintf(stderr, "empty or non-seekable input\n"); std::fclose(input); return 2; }
+  std::fclose(input);
   std::signal(SIGPIPE, SIG_IGN);
   std::signal(SIGINT, [](int) { g_stop = true; });
   std::signal(SIGTERM, [](int) { g_stop = true; });
@@ -767,9 +793,9 @@ int main(int argc, char **argv) {
   g_iq = new Spsc<cf>(1u << 23);       // 0.2 s
   g_disc = new Spsc<float>(1u << 22);  // 0.2 s at 20 MS/s
   if (rec_fn) { g_rec_want = static_cast<size_t>(rec_secs * fs); g_rec.resize(2 * g_rec_want); }
-  if (frames_fn) { g_frames_f = std::fopen(frames_fn, "wb"); g_frames_left = frames_n; }
+  if (frames_fn) { g_frames_f = std::fopen(frames_fn, "wb"); if (!g_frames_f) { std::perror(frames_fn); return 1; } g_frames_left = frames_n; }
 
-#ifdef __aarch64__
+#ifdef FPV_ENABLE_LIVE_SOURCE
   if (!file && ws_open(&W, 0xffff)) return 1;
 #else
   if (!file) { std::fprintf(stderr, "no chip here: --file needed\n"); return 2; }
@@ -859,12 +885,12 @@ int main(int argc, char **argv) {
 
   std::thread cap([&] {
     if (file) capture_file(file, fast, secs);
-#ifdef __aarch64__
+#ifdef FPV_ENABLE_LIVE_SOURCE
     else capture_live(secs);
 #endif
   });
 
-#ifdef __aarch64__
+#ifdef FPV_ENABLE_LIVE_SOURCE
 #define RELINKS g_relinks.load()
 #else
 #define RELINKS 0

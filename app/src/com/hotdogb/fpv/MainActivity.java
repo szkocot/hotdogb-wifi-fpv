@@ -1,6 +1,10 @@
-package com.mi9.fpv;
+package com.hotdogb.fpv;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -25,7 +29,13 @@ import android.widget.Toast;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
-import java.io.OutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
@@ -33,64 +43,35 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.opengles.GL10;
 
-// Shows the pictures fpvrx (the root receiver on the Wi-Fi chip) serves on 127.0.0.1:5800.
+// Offline-only viewer for a user-selected capture decoded by the bundled native process over loopback.
 // Protocol (little endian): "FPV1" w h seq + w*h RGBA (w 0 = no signal) | "FPV2" w h seq y0 y1 + rows y0..y1 |
-// "FPVS" len 0 0 + status text. To fpvrx: "TUNE <MHz>\n" (retune; it remembers the channel).
-// Tap the picture: show/hide the status line and the buttons. CH: channel picker. REC: DVR (Movies/Mi9FPV).
+// "FPVS" len 0 0 + status text. No RF tuning in the unverified hotdogb port.
+// Tap the picture: show/hide the status line and the buttons. OPEN: choose an offline capture. REC: DVR (Movies/HotdogbFPV).
 //
 // Lowest latency: OpenGL with swap interval 0, so the buffer queue keeps only the newest picture and the
 // display takes it at its next refresh (a Canvas SurfaceView queued every strip: ~40 ms in the queue). Each strip
 // uploads only its rows to the texture. The DVR draws each finished field from the same texture into the
 // hardware encoder's surface.
 public class MainActivity extends Activity implements Runnable, GLSurfaceView.Renderer {
-    // ---- channels (MHz). Bands as on common VTX / receiver tables.
-    static final String[] BANDS = {"A", "B", "E", "F", "R", "L"};
-    static final int[][] FREQ = {
-            {5865, 5845, 5825, 5805, 5785, 5765, 5745, 5725},
-            {5733, 5752, 5771, 5790, 5809, 5828, 5847, 5866},
-            {5705, 5685, 5665, 5645, 5885, 5905, 5925, 5945},
-            {5740, 5760, 5780, 5800, 5820, 5840, 5860, 5880},
-            {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917},
-            {5362, 5399, 5436, 5473, 5510, 5547, 5584, 5621}};
-
-    // The chip tunes to Wi-Fi channel centres only (country GB: 5180-5320, 5500-5720, 5745-5865); the rest is
-    // a digital shift within its +-10.8 MHz passband. Same table as fpvrx's pick_centre().
-    static int offset(int mhz) {
-        int[] lo = {5180, 5500, 5745}, hi = {5320, 5720, 5865};
-        int best = 5745;
-        for (int b = 0; b < 3; b++)
-            for (int c = lo[b]; c <= hi[b]; c += 20)
-                if (Math.abs(mhz - c) < Math.abs(mhz - best)) best = c;
-        return mhz - best;
-    }
-    static int quality(int mhz) {  // 2 good, 1 marginal, 0 out of reach
-        int o = Math.abs(offset(mhz));
-        return o <= 6 ? 2 : o <= 8 ? 1 : 0;
-    }
-    static String chName(int mhz) {
-        for (int b = 0; b < BANDS.length; b++)
-            for (int c = 0; c < 8; c++)
-                if (FREQ[b][c] == mhz) return BANDS[b] + (c + 1);
-        return "";
-    }
-
     private GLSurfaceView view;
     private TextView text;
-    private Button chBtn, recBtn;
+    private Button openBtn, recBtn;
     private LinearLayout controls;
-    private FrameLayout picker;
-    private final Button[][] chButtons = new Button[BANDS.length][8];
     private volatile boolean running;
     private volatile boolean overlay = true;
     private Thread thread;
-    private final ExecutorService cmdExec = Executors.newSingleThreadExecutor();
-    private volatile OutputStream cmdOut;
+    private final ExecutorService playbackExec = Executors.newSingleThreadExecutor();
+    private final AtomicInteger generation = new AtomicInteger();
+    private volatile Process playback;
+    private File capture;
+    private volatile int playbackPort;
+    private volatile Socket activeSocket;
+    private static final int OPEN_CAPTURE = 51;
+    private static final long MAX_CAPTURE = 2L * 1024 * 1024 * 1024;
 
     // the picture, shared between the network thread and the renderer (lock: this)
     private int fw = 0, fh = 0;
@@ -112,11 +93,7 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
 
     private volatile String status = "";
     private volatile String fps = "";
-    private volatile int curMhz = 0;
-    private int failures = 0;
-    private boolean startTried = false;
     private volatile String startMsg = "";
-    private static final Pattern FREQ_RE = Pattern.compile("^(\\d{4}) MHz");
 
     // ------------------------------------------------------------------ UI
     private static GradientDrawable bg(int color) {
@@ -160,61 +137,17 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setGravity(Gravity.CENTER);
-        chBtn = button("CH", 0xcc303a46, 15);
+        openBtn = button("OPEN", 0xcc303a46, 15);
         recBtn = button("REC", 0xcc303a46, 15);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(260, 150);
         lp.setMargins(0, 16, 0, 16);
-        controls.addView(chBtn, lp);
+        controls.addView(openBtn, lp);
         controls.addView(recBtn, new LinearLayout.LayoutParams(lp));
-        Button wifiBtn = button("Wi-Fi", 0xcc1f3b57, 15);
-        controls.addView(wifiBtn, new LinearLayout.LayoutParams(lp));
-        chBtn.setOnClickListener(v -> { refreshPicker(); picker.setVisibility(View.VISIBLE); });
+        Button stopBtn = button("STOP", 0xcc1f3b57, 15);
+        controls.addView(stopBtn, new LinearLayout.LayoutParams(lp));
+        openBtn.setOnClickListener(v -> chooseCapture());
         recBtn.setOnClickListener(v -> toggleRec());
-        wifiBtn.setOnClickListener(v -> backToWifi());
-
-        // channel picker
-        picker = new FrameLayout(this);
-        picker.setBackgroundColor(0xe0101418);
-        picker.setVisibility(View.GONE);
-        picker.setOnTouchListener((v, e) -> true);
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(40, 24, 40, 24);
-        for (int bi = 0; bi < BANDS.length; bi++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            TextView l = new TextView(this);
-            l.setText(BANDS[bi]);
-            l.setTextColor(Color.WHITE);
-            l.setTextSize(20);
-            l.setTypeface(Typeface.DEFAULT_BOLD);
-            l.setGravity(Gravity.CENTER);
-            row.addView(l, new LinearLayout.LayoutParams(80, -1));
-            for (int ci = 0; ci < 8; ci++) {
-                final int mhz = FREQ[bi][ci];
-                Button cb = button(BANDS[bi] + (ci + 1) + "\n" + mhz, 0xff444444, 13);
-                cb.setOnClickListener(v -> tune(mhz));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -1, 1);
-                clp.setMargins(6, 6, 6, 6);
-                row.addView(cb, clp);
-                chButtons[bi][ci] = cb;
-            }
-            grid.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
-        }
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
-        bottom.setGravity(Gravity.CENTER_VERTICAL);
-        TextView legend = new TextView(this);
-        legend.setText("  green: on the chip's channel grid (within 6 MHz of a Wi-Fi channel centre)   amber: 7-8 MHz, edge of the band   grey: out of reach");
-        legend.setTextColor(0xffbbbbbb);
-        legend.setTextSize(12);
-        bottom.addView(legend, new LinearLayout.LayoutParams(0, -2, 1));
-        Button close = button("Close", 0xff5a3030, 15);
-        close.setOnClickListener(v -> picker.setVisibility(View.GONE));
-        bottom.addView(close, new LinearLayout.LayoutParams(220, 110));
-        grid.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
-        picker.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        stopBtn.setOnClickListener(v -> stopPlayback());
 
         FrameLayout root = new FrameLayout(this);
         root.addView(view, new FrameLayout.LayoutParams(-1, -1));
@@ -222,7 +155,6 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         cp.setMargins(0, 0, 36, 0);
         root.addView(controls, cp);
-        root.addView(picker, new FrameLayout.LayoutParams(-1, -1));
         root.setOnTouchListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 overlay = !overlay;
@@ -234,37 +166,8 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         setContentView(root);
     }
 
-    private void refreshPicker() {
-        int cur = curMhz;
-        for (int bi = 0; bi < BANDS.length; bi++)
-            for (int ci = 0; ci < 8; ci++) {
-                int mhz = FREQ[bi][ci], q = quality(mhz);
-                int col = q == 2 ? 0xff2e7d32 : q == 1 ? 0xffa86b00 : 0xff3a3a3a;
-                GradientDrawable d = bg(col);
-                if (mhz == cur) d.setStroke(8, Color.WHITE);
-                chButtons[bi][ci].setBackground(d);
-                chButtons[bi][ci].setTextColor(q == 0 ? 0xff888888 : Color.WHITE);
-            }
-    }
-
-    private void tune(int mhz) {
-        picker.setVisibility(View.GONE);
-        OutputStream o = cmdOut;
-        if (o == null) { Toast.makeText(this, "receiver not connected", Toast.LENGTH_SHORT).show(); return; }
-        if (quality(mhz) == 0)
-            Toast.makeText(this, mhz + " MHz is " + Math.abs(offset(mhz)) + " MHz from the nearest Wi-Fi channel: probably no picture", Toast.LENGTH_LONG).show();
-        cmdExec.execute(() -> {
-            try { o.write(("TUNE " + mhz + "\n").getBytes("UTF-8")); o.flush(); } catch (Exception ignored) { }
-        });
-        curMhz = mhz;
-        updateButtons();
-    }
-
     private void updateButtons() {
         runOnUiThread(() -> {
-            int m = curMhz;
-            String n = chName(m);
-            chBtn.setText(m == 0 ? "CH" : (n.isEmpty() ? "" : n + "\n") + m);
             Recorder r = rec;
             if (r != null) {
                 long s = r.seconds();
@@ -284,7 +187,7 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         if (w == 0 || noSignal) { Toast.makeText(this, "no picture to record", Toast.LENGTH_SHORT).show(); return; }
         try {
             rec = new Recorder(this, w & ~15, h & ~15, 60);
-            Toast.makeText(this, "recording to Movies/Mi9FPV/" + rec.name, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "recording to Movies/HotdogbFPV/" + rec.name, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             rec = null;
             Toast.makeText(this, "DVR: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -301,24 +204,98 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         updateButtons();
     }
 
-    // Normal Wi-Fi back: stop our own connection first (it would start the receiver again), then wifi.sh stops the
-    // receiver and leaves monitor mode. Opening the app again sets the chip up for FPV (~30 s).
-    private void backToWifi() {
-        if (rec != null) stopRec();
-        running = false;
-        text.setText("stopping the receiver, Wi-Fi coming back ...");
-        new Thread(() -> {
-            try { if (thread != null) thread.join(2000); } catch (InterruptedException ignored) { }
-            String msg = "Wi-Fi is back on. Open Mi9 FPV again for video (~30 s setup).";
-            try {
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "sh /data/local/tmp/wifi.sh"});
-                if (p.waitFor() != 0) msg = "could not switch back: run tools/fpv wifi from the PC";
-            } catch (Exception e) {
-                msg = "no root for this app: run tools/fpv wifi from the PC";
+    private void chooseCapture() {
+        stopPlayback();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, OPEN_CAPTURE);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != OPEN_CAPTURE || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        int token = generation.incrementAndGet();
+        startMsg = "Opening offline capture ...";
+        showText();
+        playbackExec.execute(() -> importAndPlay(uri, token));
+    }
+
+    // User-selected documents only. The native decoder is shipped in this APK and runs without root.
+    private void importAndPlay(Uri uri, int token) {
+        File tmp = null;
+        Process child = null;
+        try {
+            String display = null;
+            try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) display = cursor.getString(0);
             }
-            final String m = msg;
-            runOnUiThread(() -> { Toast.makeText(this, m, Toast.LENGTH_LONG).show(); finishAndRemoveTask(); });
-        }, "wifi").start();
+            String name = display == null ? "" : display.toLowerCase(Locale.ROOT);
+            String suffix = name.endsWith(".cs16") ? ".cs16" : name.endsWith(".beats") ? ".beats" : "";
+            if (suffix.isEmpty()) throw new Exception("choose a .beats or .cs16 capture");
+            tmp = File.createTempFile("capture-", suffix, getCacheDir());
+            long total = 0;
+            try (InputStream input = getContentResolver().openInputStream(uri); FileOutputStream output = new FileOutputStream(tmp)) {
+                if (input == null) throw new Exception("cannot read capture");
+                byte[] block = new byte[1024 * 1024];
+                int n;
+                while ((n = input.read(block)) != -1) {
+                    if (generation.get() != token) return;
+                    total += n;
+                    if (total > MAX_CAPTURE) throw new Exception("capture exceeds 2 GiB offline limit");
+                    output.write(block, 0, n);
+                }
+            }
+            if (total == 0 || total % (suffix.equals(".beats") ? 16 : 4) != 0) throw new Exception("invalid capture length");
+            if (generation.get() != token) return;
+            int port;
+            try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { port = socket.getLocalPort(); }
+            File decoder = new File(getApplicationInfo().nativeLibraryDir, "libfpvrx_exec.so");
+            if (!decoder.canExecute()) throw new Exception("bundled offline decoder unavailable for this Android ABI");
+            child = new ProcessBuilder(decoder.getAbsolutePath(), "--file", tmp.getAbsolutePath(), "--loop", "--quiet", "--serve", Integer.toString(port))
+                    .redirectErrorStream(true).start();
+            synchronized (this) {
+                if (generation.get() != token) return;
+                capture = tmp; playback = child; playbackPort = port;
+                tmp = null; child = null;
+            }
+            startMsg = "Decoding capture locally ...";
+            showText();
+            Process own = playback;
+            if (own != null) {
+                try (InputStream log = own.getInputStream()) { byte[] buffer = new byte[4096]; while (log.read(buffer) != -1) { } }
+                int exit = own.waitFor();
+                synchronized (this) {
+                    if (generation.get() == token && playback == own) {
+                        playback = null; playbackPort = 0;
+                        if (capture != null) capture.delete(); capture = null;
+                        startMsg = "Offline decoder stopped (" + exit + ")";
+                        showText();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            if (generation.get() == token) { startMsg = "Offline playback: " + e.getMessage(); showText(); }
+        } finally {
+            if (child != null) child.destroyForcibly();
+            if (tmp != null) tmp.delete();
+        }
+    }
+
+    private void stopPlayback() {
+        generation.incrementAndGet();
+        Process process;
+        File old;
+        synchronized (this) { process = playback; playback = null; playbackPort = 0; old = capture; capture = null; noSignal = true; }
+        Socket socket = activeSocket;
+        if (socket != null) try { socket.close(); } catch (Exception ignored) { }
+        if (process != null) process.destroyForcibly();
+        if (old != null) old.delete();
+        if (rec != null) stopRec();
+        startMsg = "OFFLINE ONLY — choose a .beats or .cs16 capture; live RF is unavailable.";
+        if (view != null) view.requestRender();
+        if (text != null) showText();
     }
 
     @Override
@@ -329,9 +306,7 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         view.onResume();
         running = true;
-        startTried = false;
-        failures = 0;
-        startMsg = "";
+        if (playback == null && startMsg.isEmpty()) startMsg = "OFFLINE ONLY — open an I/Q capture. Live RF unavailable.";
         thread = new Thread(this, "fpv");
         thread.setPriority(Thread.MAX_PRIORITY);
         thread.start();
@@ -341,16 +316,23 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
     protected void onPause() {
         if (rec != null) stopRec();
         running = false;
+        stopPlayback();
         try { if (thread != null) thread.join(1500); } catch (InterruptedException ignored) { }
         view.queueEvent(this::releaseEncoderSurface);
         view.onPause();
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        stopPlayback();
+        playbackExec.shutdownNow();
+        super.onDestroy();
+    }
+
     private long lastText = 0;
     private void showText() {
         final String s;
-        if (noSignal) s = startMsg.isEmpty() ? (status.isEmpty() ? "waiting for fpvrx on 127.0.0.1:5800 ..." : "NO SIGNAL  |  " + status) : startMsg;
+        if (noSignal) s = startMsg.isEmpty() ? (status.isEmpty() ? "waiting for the bundled offline decoder ..." : "NO SIGNAL  |  " + status) : startMsg;
         else s = overlay ? fps + "  |  " + status : "";
         runOnUiThread(() -> text.setText(s));
     }
@@ -359,9 +341,6 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
         if (t - lastText > 250_000_000L) {
             lastText = t;
             showText();
-            Matcher m = FREQ_RE.matcher(status);
-            int f = m.find() ? Integer.parseInt(m.group(1)) : 0;
-            if (f != 0) curMhz = f;
             updateButtons();
         }
     }
@@ -374,13 +353,15 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
     @Override public void run() {
         byte[] hd = new byte[16], ext = new byte[8], row = null;
         while (running) {
+            int port = playbackPort;
+            if (port == 0) { showText(); try { Thread.sleep(200); } catch (InterruptedException ignored) { } continue; }
             try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", 5800), 1000);
-                failures = 0;
+                activeSocket = s;
+                s.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+                s.setSoTimeout(2000);
                 startMsg = "";
                 s.setTcpNoDelay(true);
                 s.setReceiveBufferSize(4 << 20);
-                cmdOut = s.getOutputStream();
                 DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 1 << 20));
                 long t0 = System.nanoTime();
                 int nf = 0, lastSeq = -1;
@@ -404,6 +385,7 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
                         maybeText();
                         continue;
                     }
+                    if (w > 1920 || h > 1080) throw new Exception("invalid frame dimensions");
                     int y0 = 0, y1 = h;
                     if (magic == 0x32565046) {
                         in.readFully(ext);
@@ -440,25 +422,12 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
                     maybeText();
                 }
             } catch (Exception e) {
-                cmdOut = null;
-                failures++;
-                if (failures == 3 && !startTried) {
-                    // nothing serves: start the receiver ourselves (this app has root in KernelSU)
-                    startTried = true;
-                    try {
-                        Runtime.getRuntime().exec(new String[]{"su", "-c", "sh /data/local/tmp/fpvstart.sh"});
-                        startMsg = "starting the receiver (first start sets the chip up: ~30 s) ...";
-                    } catch (Exception x) {
-                        startMsg = "no root for this app: grant it in KernelSU, or run tools/fpv start";
-                    }
-                }
                 synchronized (this) { noSignal = true; }
                 view.requestRender();
                 showText();
                 try { Thread.sleep(500); } catch (InterruptedException ignored) { }
             }
         }
-        cmdOut = null;
     }
 
     // ------------------------------------------------------------------ renderer (GL thread)
@@ -537,7 +506,7 @@ public class MainActivity extends Activity implements Runnable, GLSurfaceView.Re
             recStopping = null;
             new Thread(() -> {
                 r.finish();
-                runOnUiThread(() -> Toast.makeText(this, "saved Movies/Mi9FPV/" + r.name, Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> Toast.makeText(this, "saved Movies/HotdogbFPV/" + r.name, Toast.LENGTH_SHORT).show());
             }, "dvr-finish").start();
         }
     }

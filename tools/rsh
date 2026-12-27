@@ -1,9 +1,5 @@
-#!/bin/bash
-# rsh '<shell script>'  -> run the script on the phone as root (KernelSU su)
-# rsh -f file.sh         -> same, from a local file
-export MSYS_NO_PATHCONV=1
-T="${TMPDIR:-/tmp}/rsh.$$.sh"
-if [ "$1" = "-f" ]; then cp "$2" "$T"; else printf '%s\n' "$*" > "$T"; fi
-adb push "$(cygpath -w "$T" 2>/dev/null || echo "$T")" /data/local/tmp/.rsh.sh >/dev/null 2>&1
-rm -f "$T"
-adb shell "su -c 'sh /data/local/tmp/.rsh.sh'"
+#!/bin/sh
+# Current hotdogb branch has no verified live radio/firmware profile.
+# The original cepheus-only implementation is retained in Git history, not executed.
+echo 'BLOCKED: hotdogb live/device operations unavailable; only offline development is enabled.' >&2
+exit 78

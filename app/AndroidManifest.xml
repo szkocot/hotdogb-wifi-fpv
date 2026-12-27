@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.mi9.fpv" android:versionCode="1" android:versionName="1.0">
+    package="com.hotdogb.fpv" android:versionCode="1" android:versionName="0.1-dev">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Mi9 FPV" android:hasCode="true"
+    <application android:label="Hotdogb FPV (offline)" android:extractNativeLibs="true" android:hasCode="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <activity android:name=".MainActivity" android:exported="true"
             android:screenOrientation="sensorLandscape"

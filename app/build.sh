@@ -1,19 +1,32 @@
 #!/bin/bash
-# build.sh: Mi9 FPV viewer APK without gradle (aapt2 + javac + d8 + zipalign + apksigner from the Android SDK).
-# ANDROID_SDK (default ~/android-sdk) needs build-tools 35.0.1 and platforms/android-35 (override BUILD_TOOLS).
-# Signs with a self-made debug key in ~/.mi9fpv.keystore. Output: ../rx/out/mi9fpv.apk
-set -e
+# Build rootless offline viewer with the ARM64 decoder embedded in one APK.
+set -euo pipefail
 cd "$(dirname "$0")"
-SDK=${ANDROID_SDK:-$HOME/android-sdk}; BT=$SDK/build-tools/${BUILD_TOOLS:-35.0.1}; JAR=$SDK/platforms/android-35/android.jar
-rm -rf build; mkdir -p build/classes build/dex
-$BT/aapt2 link -o build/base.apk --manifest AndroidManifest.xml -I $JAR --min-sdk-version 29 --target-sdk-version 35
-javac -source 11 -target 11 -classpath $JAR -d build/classes $(find src -name '*.java') 2>&1 | grep -v "warning: \[options\]" || true
-$BT/d8 --min-api 29 --lib $JAR --output build/dex $(find build/classes -name '*.class')
-mkdir -p ../rx/out
-cp build/base.apk build/unsigned.apk
-python3 -c "import zipfile,sys; z=zipfile.ZipFile(\"build/unsigned.apk\",\"a\"); z.write(\"build/dex/classes.dex\",\"classes.dex\"); z.close()"
-$BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
-KS=$HOME/.mi9fpv.keystore
-[ -f $KS ] || keytool -genkeypair -keystore $KS -storepass android -keypass android -alias fpv -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=mi9fpv" >/dev/null 2>&1
-$BT/apksigner sign --ks $KS --ks-pass pass:android --key-pass pass:android --out ../rx/out/mi9fpv.apk build/aligned.apk
-ls -la ../rx/out/mi9fpv.apk
+SDK=${ANDROID_SDK:-$HOME/android-sdk}; BT="$SDK/build-tools/${BUILD_TOOLS:-35.0.1}"; JAR="$SDK/platforms/android-35/android.jar"
+[ -f "$JAR" ] && [ -x "$BT/aapt2" ] && [ -x "$BT/apksigner" ] || { echo 'Missing Android SDK platform-35 / build-tools 35.0.1' >&2; exit 1; }
+[ -f ../rx/out/fpvrx_android ] || { echo 'Build rx android-offline first' >&2; exit 1; }
+build=$(mktemp -d "${TMPDIR:-/tmp}/hotdogb-apk.XXXXXX")
+trap 'rm -rf "$build"' EXIT
+mkdir -p "$build/classes" "$build/dex" ../rx/out
+"$BT/aapt2" link -o "$build/base.apk" --manifest AndroidManifest.xml -I "$JAR" --min-sdk-version 29 --target-sdk-version 35
+sources=(); while IFS= read -r -d '' f; do sources+=("$f"); done < <(find src -name '*.java' -print0)
+javac --release 11 -classpath "$JAR" -d "$build/classes" "${sources[@]}"
+classes=(); while IFS= read -r -d '' f; do classes+=("$f"); done < <(find "$build/classes" -name '*.class' -print0)
+"$BT/d8" --min-api 29 --lib "$JAR" --output "$build/dex" "${classes[@]}"
+cp "$build/base.apk" "$build/unsigned.apk"
+python3 - "$build" <<'PY'
+import sys, zipfile
+from pathlib import Path
+root=Path(sys.argv[1]); binary=Path('../rx/out/fpvrx_android')
+with zipfile.ZipFile(root/'unsigned.apk', 'a', compression=zipfile.ZIP_STORED) as z:
+    z.write(root/'dex/classes.dex','classes.dex')
+    z.write(binary,'lib/arm64-v8a/libfpvrx_exec.so')
+PY
+"$BT/zipalign" -f -p 4 "$build/unsigned.apk" "$build/aligned.apk"
+KS=${DEV_KEYSTORE:-$PWD/.hotdogb-dev.keystore}
+if [ ! -f "$KS" ]; then
+  (umask 077; keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias fpv -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=hotdogb-offline-dev' >/dev/null 2>&1)
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out ../rx/out/hotdogbfpv-offline.apk "$build/aligned.apk"
+"$BT/apksigner" verify --verbose ../rx/out/hotdogbfpv-offline.apk
+"$BT/aapt2" dump badging ../rx/out/hotdogbfpv-offline.apk | grep -E '^package:|^native-code:|^sdkVersion:|^targetSdkVersion:'

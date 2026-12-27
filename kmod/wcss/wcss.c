@@ -1,3 +1,5 @@
+/* This is a historical cepheus-only driver, not a validated hotdogb module. */
+#error "hotdogb live module disabled: no verified firmware/radio/ABI profile"
 // wcss.ko - raw access to the WCN3990/SM8150 WLAN subsystem (WCSS) for PHY-debug ADC capture.
 //
 // /dev/wcss:

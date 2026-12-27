@@ -1,4 +1,5 @@
-# fpvbg.sh ARGS...: (on phone, root) start fpvrx detached with ARGS, log to /data/local/tmp/fpvrx.log
-cd /data/local/tmp
-pkill -x fpvrx 2>/dev/null; sleep 0.3
-./dmn /system/bin/sh -c "cd /data/local/tmp; exec ./fpvrx $* > /data/local/tmp/fpvrx.log 2>&1"
+#!/bin/sh
+# Current hotdogb branch has no verified live radio/firmware profile.
+# The original cepheus-only implementation is retained in Git history, not executed.
+echo 'BLOCKED: hotdogb live/device operations unavailable; only offline development is enabled.' >&2
+exit 78

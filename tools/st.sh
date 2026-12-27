@@ -1,2 +1,5 @@
-# st.sh: source me. st <cmd...> runs cmd after appending "<uptime> <cmd>" to steps.log (synced) - finds the step a reset hit
-st() { echo "$(cut -d' ' -f1 /proc/uptime) $*" >> /data/local/tmp/steps.log; sync; "$@"; }
+#!/bin/sh
+# Current hotdogb branch has no verified live radio/firmware profile.
+# The original cepheus-only implementation is retained in Git history, not executed.
+echo 'BLOCKED: hotdogb live/device operations unavailable; only offline development is enabled.' >&2
+exit 78

@@ -1,3 +1,5 @@
+> **Historical Xiaomi reference only.** This describes the original `cepheus` experiment, not a validated `hotdogb` radio profile. Do not run these operations on the OnePlus. See [the current port evidence](HOTDOGB_PORT.md).
+
 # How it works
 
 This is the technical story: what the WCN3990 offers, what failed, what worked, and the rules learned the hard

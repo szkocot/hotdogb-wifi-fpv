@@ -1,4 +1,4 @@
-package com.mi9.fpv;
+package com.hotdogb.fpv;
 
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -19,7 +19,7 @@ import java.util.Locale;
 
 // DVR: H.264 in MP4 through the hardware encoder. The renderer draws each finished field into the encoder's
 // input surface (same GL texture as the screen, so recording costs one extra small draw, no copies on the CPU).
-// Files go to Movies/Mi9FPV (MediaStore: visible in the gallery, no storage permission needed).
+// Files go to Movies/HotdogbFPV (MediaStore: visible in the gallery, no storage permission needed).
 final class Recorder {
     final int width, height;
     final Surface input;
@@ -43,7 +43,7 @@ final class Recorder {
         ContentValues cv = new ContentValues();
         cv.put(MediaStore.Video.Media.DISPLAY_NAME, name);
         cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        cv.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Mi9FPV");
+        cv.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HotdogbFPV");
         cv.put(MediaStore.Video.Media.IS_PENDING, 1);
         uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
         if (uri == null) throw new Exception("MediaStore insert failed");
