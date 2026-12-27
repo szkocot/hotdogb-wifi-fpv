@@ -9,9 +9,11 @@ K=rx/third_party/kepyur
 # Rebuild from the exact clean sources. No phone or kernel operations.
 bash rx/build.sh android-offline
 bash app/build.sh
+python3 tools/package-uninstall.py
+python3 tests/verify_uninstall_bundle.py rx/out/hotdogb-fpv-uninstall.zip
 stage=$(mktemp -d "${TMPDIR:-/tmp}/hotdogb-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-cp rx/out/hotdogbfpv-offline.apk "$stage/"
+cp rx/out/hotdogbfpv-offline.apk rx/out/hotdogb-fpv-uninstall.zip "$stage/"
 cp README.md LICENSE "$stage/"
 cp targets/hotdogb-lineage-24.0-20261225.json "$stage/target.json"
 git archive --format=tar --prefix=hotdogb-wifi-fpv/ HEAD | gzip -n > "$stage/port-source.tar.gz"
@@ -22,6 +24,7 @@ import hashlib, json, sys, zipfile
 stage=Path(sys.argv[1]); files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.iterdir()}
 metadata={'schema':1,'kind':'offline-development-only','flashable':False,'live_enabled':False,'kernel_module':None,'boot_image':None,'commit':sys.argv[2],'kepyur_commit':sys.argv[3],'apk_version_name':sys.argv[4],'apk_version_code':int(sys.argv[5]),'signing':'ephemeral-dev-or-local-dev-key','files':files}
 (stage/'manifest.json').write_text(json.dumps(metadata,indent=2)+'\n')
+(stage/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in sorted(stage.iterdir())))
 output=Path('rx/out/hotdogb-wifi-fpv-dev.zip')
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as z:
     for p in sorted(stage.iterdir()): z.write(p,p.name)

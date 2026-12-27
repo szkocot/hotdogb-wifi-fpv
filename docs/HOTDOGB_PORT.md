@@ -2,7 +2,7 @@
 
 ## Verified target, not a guessed ABI
 
-On 2026-12-27 the official [LineageOS hotdogb download API](https://download.lineageos.org/api/v2/devices/hotdogb/builds) identified the newest weekly as `lineage-24.0-20261225-nightly-hotdogb-signed.zip`, platform API 37, security patch 2026-12-01. The [official build targets](https://github.com/LineageOS/hudson/blob/main/lineage-build-targets) list `hotdogb userdebug lineage-24.0 W`. The 305,867-byte official build manifest and 100,663,296-byte `boot.img` were downloaded only to a workstation for offline parsing; their SHA-256s matched the official listing. Nothing was flashed or changed on a phone.
+On 2026-12-27 the official [LineageOS hotdogb download API](https://download.lineageos.org/api/v2/devices/hotdogb/builds) identified the newest weekly as `lineage-24.0-20261225-nightly-hotdogb-signed.zip`, platform API 37, security patch 2026-12-01. The [official build targets](https://github.com/LineageOS/hudson/blob/main/lineage-build-targets) list `hotdogb userdebug lineage-24.0 W` (weekly). The API showed three builds on 2026-12-27, dated 11, 18 and 25 December, all officially distributed as `nightly`; no separate stable channel is listed for this device. The exact 25 December reference remains pinned; a future OTA can change the ABI and would require revalidation. The 305,867-byte official build manifest and 100,663,296-byte `boot.img` were downloaded only to a workstation for offline parsing; their SHA-256s matched the official listing. Nothing was flashed or changed on a phone.
 
 The profile pins the official manifest's exact commits:
 

@@ -47,6 +47,7 @@ jobs:
         run: |
           python3 tests/test_release_version.py
           python3 tests/test_guard.py
+          python3 tests/test_uninstall.py
       - name: Build host decoder against pinned GPL source
         run: |
           bash rx/fetch-kepyur.sh
@@ -62,15 +63,18 @@ jobs:
       - name: Verify the exact artifacts and record SHA-256 checksums
         run: |
           python3 tests/verify_dev_bundle.py rx/out/hotdogb-wifi-fpv-dev.zip
+          python3 tests/verify_uninstall_bundle.py rx/out/hotdogb-fpv-uninstall.zip
           "$ANDROID_SDK/build-tools/35.0.1/apksigner" verify --verbose --print-certs rx/out/hotdogbfpv-offline.apk
           cmp <(unzip -p rx/out/hotdogb-wifi-fpv-dev.zip hotdogbfpv-offline.apk) rx/out/hotdogbfpv-offline.apk
-          (cd rx/out && sha256sum hotdogbfpv-offline.apk hotdogb-wifi-fpv-dev.zip > SHA256SUMS && sha256sum --strict -c SHA256SUMS && cat SHA256SUMS)
+          cmp <(unzip -p rx/out/hotdogb-wifi-fpv-dev.zip hotdogb-fpv-uninstall.zip) rx/out/hotdogb-fpv-uninstall.zip
+          (cd rx/out && sha256sum hotdogbfpv-offline.apk hotdogb-wifi-fpv-dev.zip hotdogb-fpv-uninstall.zip > SHA256SUMS && sha256sum --strict -c SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hotdogb-offline-dev
           path: |
             rx/out/hotdogbfpv-offline.apk
             rx/out/hotdogb-wifi-fpv-dev.zip
+            rx/out/hotdogb-fpv-uninstall.zip
             rx/out/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
@@ -99,13 +103,14 @@ jobs:
           root=Path('dist')
           tag=os.environ['GITHUB_REF_NAME']
           assert re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev\.[1-9][0-9]*',tag)
-          assert {p.name for p in root.iterdir()}=={'hotdogbfpv-offline.apk','hotdogb-wifi-fpv-dev.zip','SHA256SUMS'}
+          assert {p.name for p in root.iterdir()}=={'hotdogbfpv-offline.apk','hotdogb-wifi-fpv-dev.zip','hotdogb-fpv-uninstall.zip','SHA256SUMS'}
           with zipfile.ZipFile(root/'hotdogb-wifi-fpv-dev.zip') as z:
               m=json.loads(z.read('manifest.json'))
               assert m['commit']==os.environ['EXPECTED_COMMIT']==os.environ['GITHUB_SHA']
               assert m['kind']=='offline-development-only' and m['flashable'] is False and m['live_enabled'] is False
               assert m['kernel_module'] is None and m['boot_image'] is None and m['apk_version_name']==tag[1:]
               assert z.read('hotdogbfpv-offline.apk')==(root/'hotdogbfpv-offline.apk').read_bytes()
+              assert z.read('hotdogb-fpv-uninstall.zip')==(root/'hotdogb-fpv-uninstall.zip').read_bytes()
           PY
           (cd dist && sha256sum --strict -c SHA256SUMS)
       - name: Publish OFFLINE DEV prerelease
@@ -115,12 +120,14 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           **OFFLINE DEVELOPMENT PRERELEASE — not a working RF receiver.**
 
-          The ordinary arm64 APK embeds the rootless file decoder for user-selected `.beats` and `.cs16` captures. The ZIP is a non-flashable developer bundle with the same APK, pinned target profile and GPL corresponding source. There is no kernel module, boot image, proprietary firmware, live RF access or rooting/flash installer. Do not flash the ZIP.
+          The ordinary arm64 APK embeds the rootless file decoder for user-selected `.beats` and `.cs16` captures. The ZIP is a non-flashable developer bundle with the same APK, pinned target profile, internal SHA-256 checksums, GPL corresponding source and optional host-side uninstall ZIP (also provided as a separate asset). There is no kernel module, boot image, proprietary firmware, live RF access or rooting/flash installer. Do not flash the ZIP.
 
-          CI verifies fail-closed device guards, synthetic PAL/NTSC decoding, localhost frame transport, the Android package and checksum manifest. It has not been installed or run on a physical OnePlus 7T; Android sandbox behavior and DVR remain unverified. The exact LineageOS reference build does not establish a validated radio/firmware profile.
+          The optional uninstall ZIP is not flashable: it removes only `com.hotdogb.fpv` via a host ADB script after explicit serial, hotdogb identity and typed confirmation. Uninstall deletes app-private data; export first. Android Settings also works. No kernel module exists to remove.
+
+          CI verifies fail-closed device guards, fake-ADB uninstall regression tests, synthetic PAL/NTSC decoding, localhost frame transport, the Android package and checksum manifests. It has not been installed or run on a physical OnePlus 7T; Android sandbox behavior and DVR remain unverified. The exact LineageOS reference build does not establish a validated radio/firmware profile.
 
           **Temporary dev signature:** a fresh debug/development key is generated on each CI runner. Android cannot install this over a differently signed APK (including a previous DEV build); first export anything you want to keep, then uninstall that APK before installing another. Uninstalling clears app-local data. A stable private distribution key is not configured and no key is published.
           NOTES
-          gh release create "$GITHUB_REF_NAME" dist/hotdogbfpv-offline.apk dist/hotdogb-wifi-fpv-dev.zip dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/hotdogbfpv-offline.apk dist/hotdogb-wifi-fpv-dev.zip dist/hotdogb-fpv-uninstall.zip dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
             --title "Hotdogb FPV $GITHUB_REF_NAME (OFFLINE DEV)" --notes-file "$RUNNER_TEMP/release-notes.md"
