@@ -13,6 +13,8 @@ with zipfile.ZipFile(path) as z:
     manifest=json.loads(z.read('manifest.json'))
     assert manifest['kind']=='offline-development-only' and manifest['flashable'] is False
     assert manifest['live_enabled'] is False and manifest['kernel_module'] is None and manifest['boot_image'] is None
+    assert '-dev' in manifest['apk_version_name'] and 0 < manifest['apk_version_code'] <= 2100000000
+    assert manifest['signing']=='ephemeral-dev-or-local-dev-key'
     assert set(manifest['files'])==expected-{'manifest.json'}
     for name,digest in manifest['files'].items(): assert hashlib.sha256(z.read(name)).hexdigest()==digest
     target=json.loads(z.read('target.json')); assert target['device']=='hotdogb' and target['live_enabled'] is False

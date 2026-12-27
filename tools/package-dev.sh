@@ -16,11 +16,11 @@ cp README.md LICENSE "$stage/"
 cp targets/hotdogb-lineage-24.0-20261225.json "$stage/target.json"
 git archive --format=tar --prefix=hotdogb-wifi-fpv/ HEAD | gzip -n > "$stage/port-source.tar.gz"
 git -C "$K" archive --format=tar --prefix=kepyur/ "$PIN" | gzip -n > "$stage/kepyur-source.tar.gz"
-python3 - "$stage" "$(git rev-parse HEAD)" "$PIN" <<'PY'
+python3 - "$stage" "$(git rev-parse HEAD)" "$PIN" "${APK_VERSION_NAME:-0.1-dev}" "${APK_VERSION_CODE:-1}" <<'PY'
 from pathlib import Path
 import hashlib, json, sys, zipfile
 stage=Path(sys.argv[1]); files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.iterdir()}
-metadata={'schema':1,'kind':'offline-development-only','flashable':False,'live_enabled':False,'kernel_module':None,'boot_image':None,'commit':sys.argv[2],'kepyur_commit':sys.argv[3],'files':files}
+metadata={'schema':1,'kind':'offline-development-only','flashable':False,'live_enabled':False,'kernel_module':None,'boot_image':None,'commit':sys.argv[2],'kepyur_commit':sys.argv[3],'apk_version_name':sys.argv[4],'apk_version_code':int(sys.argv[5]),'signing':'ephemeral-dev-or-local-dev-key','files':files}
 (stage/'manifest.json').write_text(json.dumps(metadata,indent=2)+'\n')
 output=Path('rx/out/hotdogb-wifi-fpv-dev.zip')
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as z:

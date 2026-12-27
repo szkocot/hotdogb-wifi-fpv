@@ -54,6 +54,25 @@ class Guard(unittest.TestCase):
             profile={'manifest':{'size':len(blob),'sha256':hashlib.sha256(blob).hexdigest()},'sources':{'LineageOS/kernel':'right'}}
             with self.assertRaisesRegex(ValueError,'source mismatch'): target.verify_manifest(path,profile)
 
+    def test_boot_evidence_parser_and_mismatches(self):
+        import gzip, hashlib, struct
+        config=b'CONFIG_MODULES=y\n# CONFIG_MODULE_SIG is not set\n'
+        vermagic='test-kernel SMP modversions aarch64'
+        kernel=b'header'+vermagic.encode()+b'\x00IKCFG_ST'+gzip.compress(config,mtime=0)+b'IKCFG_ED'
+        page=4096
+        header=bytearray(page); header[:8]=b'ANDROID!'
+        struct.pack_into('<I',header,8,len(kernel)); struct.pack_into('<II',header,36,page,2)
+        blob=bytes(header)+kernel
+        profile={'boot':{'size':len(blob),'sha256':hashlib.sha256(blob).hexdigest(),'header_version':2,'kernel_size':len(kernel),'page_size':page,'kernel_sha256':hashlib.sha256(kernel).hexdigest(),'config_sha256':hashlib.sha256(config).hexdigest()},
+                 'vermagic':vermagic,'kernel_config':{'CONFIG_MODULES':'y','CONFIG_MODULE_SIG':'n'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'boot.img'; path.write_bytes(blob)
+            self.assertEqual(target.verify_boot(path,profile),profile['kernel_config'])
+            profile['kernel_config']['CONFIG_MODULE_SIG']='y'
+            with self.assertRaisesRegex(ValueError,'configuration mismatch'): target.verify_boot(path,profile)
+            profile['vermagic']='wrong vermagic'
+            with self.assertRaisesRegex(ValueError,'vermagic'): target.verify_boot(path,profile)
+
     def test_cannot_enable_live_by_profile_edits(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
